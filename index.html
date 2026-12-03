@@ -988,7 +988,7 @@ async function genPDF(mon,yr,monSal,allAdv,allChq,staff,msgFn,cfg,allSal){
   const rowActive=s=>num(s.recPay)>0&&num(s.recPay)!==num(s.mRate);
   const absDedOf=s=>s.absDed!==undefined&&s.absDed!==''?num(s.absDed):Math.max(0,num(s.mRate)-num(s.gross));
   const grossOf=s=>s.gross!==undefined&&s.gross!==''?num(s.gross):num(s.net)+num(s.advDed);
-  const mChq=allChq.filter(c=>{const d=new Date(c.date);return d.getMonth()+1===mon&&d.getFullYear()===yr;});
+  const mChq=allChq.filter(c=>{if(c.autoCreated&&/^Auto — /.test(c.note||''))return c.note==='Auto — '+lbl;const d=new Date(c.date);return d.getMonth()+1===mon&&d.getFullYear()===yr;});
   const pAdL=allAdv.filter(a=>a.status==='pending'),pChqL=allChq.filter(c=>c.status==='pending');
   const pAmt=pAdL.reduce((s,a)=>s+Number(a.amount),0)+pChqL.reduce((s,c)=>s+Number(c.expected||c.ret),0);
   // one row of numbers per staff; opening / closing advance are as of this salary month
@@ -998,15 +998,22 @@ async function genPDF(mon,yr,monSal,allAdv,allChq,staff,msgFn,cfg,allSal){
     const ad=num(s.advDed),other=b.open+b.given-ad-b.close;
     return{s,act:rowActive(s),sal:num(s.mRate),absD:absDedOf(s),gross:grossOf(s),open:b.open,given:b.given,ad,other:Math.abs(other)<0.5?0:other,close:b.close,net:num(s.net),cp:num(s.cp),mg:num(s.margin)};
   });
+  // staff with no salary row this month still carry advances (opening / new / closing) — include them
+  const salIds=new Set(monSalF.map(s=>s.sid));
+  const extra=staff.filter(m=>m.inReport!==false&&!salIds.has(m.id)).map(m=>{const b=advBalMonth(m,allSal||monSal,allAdv,allChq,mon,yr);return{open:b.open,given:b.given,close:b.close};}).filter(b=>Math.abs(b.open)+Math.abs(b.given)+Math.abs(b.close)>0.5);
+  const xOpen=extra.reduce((x,b)=>x+b.open,0),xNew=extra.reduce((x,b)=>x+b.given,0),xClose=extra.reduce((x,b)=>x+b.close,0);
   const sum=f=>rows.reduce((x,r)=>x+f(r),0);
-  const tSal=sum(r=>r.sal),tAbsD=sum(r=>r.absD),tGross=sum(r=>r.gross),tOpen=sum(r=>r.open),tNew=sum(r=>r.given),tAd=sum(r=>r.ad),tOth=sum(r=>r.other),tClose=sum(r=>r.close),tPay=sum(r=>r.net);
+  const tSal=sum(r=>r.sal),tAbsD=sum(r=>r.absD),tGross=sum(r=>r.gross),tOpen=sum(r=>r.open)+xOpen,tNew=sum(r=>r.given)+xNew,tAd=sum(r=>r.ad),tOth=sum(r=>r.other)+(xOpen+xNew-xClose),tClose=sum(r=>r.close)+xClose,tPay=sum(r=>r.net);
   const tC=sum(r=>r.act?r.cp:0),tMargin=sum(r=>r.act?r.mg:0),tAbsDays=sum(r=>num(r.s.abs));
   const sgn=v=>Math.abs(v)<0.5?'—':(v<0?'-':'')+fM(Math.abs(v));
   const nil=v=>v>0.5?fM(v):'Nil';
   const meta=['Period: '+lbl,'Staff in Report: '+monSalF.length,'Generated: '+ds,'Closing Advance: '+fM(tClose)];
   pdfPage(doc,'MONTHLY REPORT',lbl,meta,1,1);
   let y=35;
-  y=summBox(doc,[['Total Salary',fM(tSal),PRP],['Absent Deduction',fM(tAbsD),RED_],['Gross Salary',fM(tGross),PRP],['Adv. Deducted',fM(tAd),RED_],['Payable Salary',fM(tPay),PRP],['Cheque Amount',fM(tC),BLU_],['Margin',(tMargin>=0?'+':'-')+fM(Math.abs(tMargin)),tMargin>=0?GRN_:RED_]],y,CW);
+  if(monSalF.length){y=summBox(doc,[['Total Salary',fM(tSal),PRP],['Absent Deduction',fM(tAbsD),RED_],['Gross Salary',fM(tGross),PRP],['Adv. Deducted',fM(tAd),RED_],['Payable Salary',fM(tPay),PRP],['Cheque Amount',fM(tC),BLU_],['Margin',(tMargin>=0?'+':'-')+fM(Math.abs(tMargin)),tMargin>=0?GRN_:RED_]],y,CW);
+    const cr=rows.filter(r=>r.act),ncr=rows.filter(r=>!r.act);
+    if(cr.length&&ncr.length){doc.setFontSize(6);doc.setFont('helvetica','normal');doc.setTextColor(...GRY);doc.text('Cheque Amount & Margin cover '+cr.length+' cheque staff only (their Payable = '+fM(cr.reduce((x,r)=>x+r.net,0))+'). Other '+ncr.length+' staff: Payable '+fM(ncr.reduce((x,r)=>x+r.net,0))+', no client cheque recorded.',14,y+3);y+=6;}
+  }
   if(tOpen>0.5||tNew>0.5||tClose>0.5||tAd>0.5){doc.setFillColor(255,247,237);doc.setDrawColor(251,191,36);doc.setLineWidth(0.3);doc.roundedRect(14,y,CW,8,1.5,1.5,'FD');doc.setFontSize(7);doc.setFont('helvetica','bold');doc.setTextColor(...AMB);
     doc.text('ADVANCE DUES — '+lbl+':   Opening '+fM(tOpen)+'   +  New '+fM(tNew)+'   -  Deducted from salary '+fM(tAd)+(Math.abs(tOth)>=0.5?'   -  Other recovery '+fM(tOth):'')+'   =   Closing '+fM(tClose),17,y+5.2);y+=11;}
   if(rows.length){y=secHead(doc,'Salary & Advance Statement — '+lbl,y,CW);
@@ -1034,7 +1041,13 @@ async function genPDF(mon,yr,monSal,allAdv,allChq,staff,msgFn,cfg,allSal){
   if(mChq.length){if(y>PH-60){doc.addPage();pdfPage(doc,'MONTHLY REPORT',lbl,[],1,1);y=35;}
     y=secHead(doc,'Cheque Returns — '+lbl,y,CW);
     doc.autoTable({startY:y,tableWidth:CW,head:[['Sr.','Staff Name','Date','Client Name','Cheque No.','Expected','Returned','Shortfall','Status']],
-      body:mChq.map((c,i)=>{const s=staff.find(x=>x.id===c.staffId);return[i+1,s?.name||'—',fDmy(c.date),c.client,c.chqNo||'—',fRp(c.expected||c.ret),fRp(c.ret),c.shortfall>0?fRp(c.shortfall):'Nil',c.status.toUpperCase()];}),
+      body:mChq.map((c,i)=>{const s=staff.find(x=>x.id===c.staffId);
+        // shortfall is only 'open' while its follow-up advance is still pending; once repaid it shows as cleared
+        let sfTxt='Nil';
+        if(c.shortfall>0.5){const la=allAdv.find(a=>a.staffId===c.staffId&&/Cheque shortfall/.test(a.note||'')&&String(a.note).includes(c.client)&&Math.abs((Number(a.origAmount||a.amount)||0)-c.shortfall)<1&&a.date>=c.date);
+          const out=la?(la.status==='pending'?Number(la.amount)||0:0):c.shortfall;
+          sfTxt=out>0.5?fRp(out)+(la&&out<c.shortfall-0.5?' pending':''):'Nil (Rs. '+Math.round(c.shortfall*100)/100+' repaid)';}
+        return[i+1,s?.name||'—',fDmy(c.date),c.client,c.chqNo||'—',fRp(c.expected||c.ret),fRp(c.ret),sfTxt,c.status.toUpperCase()];}),
       styles:{...TS},headStyles:{...TH2},alternateRowStyles:{...TA},
       columnStyles:{0:{cellWidth:12,halign:'center',overflow:'visible'},2:{halign:'center'},5:{halign:'right'},6:{halign:'right'},7:{halign:'right'},8:{halign:'center',cellWidth:24}},
       didParseCell:d=>{if(d.section==='body'&&d.column.index===8){d.cell.styles.textColor=d.cell.raw==='SETTLED'?GRN_:AMB;d.cell.styles.fontStyle='bold';}}});
@@ -1089,10 +1102,12 @@ function buildAcct(member,sal,adv,chq,fy){
   const salMk=x=>x.yr*100+x.mon;
   // mk = month a row belongs to for monthly reports (a salary recovery belongs to the salary's own month, not the day it was paid)
   const all=[];let salCr=0;
-  const P=(date,label,dr,cr,mk)=>all.push({date,fy:getFY(date),label,dr,cr,mk:mk||mkOf(date)});
+  const P=(date,label,dr,cr,mk,ob)=>all.push({date,fy:getFY(date),label,dr,cr,mk:mk||mkOf(date),ob:!!ob});
+  // auto margin cheque ("Auto — October 2026") belongs to the SALARY month it was created for, not the day it was raised/collected
+  const chqMk=c=>{const sl=c.autoCreated?mine.find(x=>c.note==='Auto — '+mName(x.mon,x.yr)):null;return sl?salMk(sl):undefined;};
   adv.filter(a=>a.staffId===member.id).forEach(a=>{
     const orig=advGiven(a),rem=Number(a.amount)||0,cash=Number(a.cashRec)||0;
-    P(a.date,'Advance Given'+(a.note?' — '+a.note:''),orig,0);
+    P(a.date,'Advance Given'+(a.note?' — '+a.note:''),orig,0,undefined,/^\s*opening/i.test(a.note||''));
     if(cash>0){const d=a.cashRecOn||a.date;P(d,'Cash Repayment (part) — Advance',0,cash);}
     if(a.status==='repaid'){const d=a.repaidOn||a.date;P(d,'Cash Repayment — Advance',0,rem);}
     // salary recovery = what was deducted earlier in parts + the remaining amount if now fully 'deducted'
@@ -1110,11 +1125,11 @@ function buildAcct(member,sal,adv,chq,fy){
   });
   chq.filter(c=>c.staffId===member.id).forEach(c=>{
     const exp=Number(c.expected||c.chqAmt||c.ret)||0;
-    P(c.date,'Cheque Return Due — '+c.client+(c.chqNo?' (#'+c.chqNo+')':''),exp,0);
+    P(c.date,'Cheque Return Due — '+c.client+(c.chqNo?' (#'+c.chqNo+')':''),exp,0,chqMk(c));
     if(c.status==='settled'){
       const d=c.settledOn||c.date;
       if(chqViaSalary(c,mine,chq)){const sl=c.settledSal?mine.find(x=>x.id===c.settledSal):mine.find(x=>(Number(x.advDed)||0)>0&&sd(x)===c.settledOn);P(d,'Cheque Return Adjusted in Salary — '+c.client,0,exp,sl?salMk(sl):undefined);salCr+=exp;}
-      else P(d,'Cheque Collected — '+c.client+(c.chqNo?' (#'+c.chqNo+')':''),0,(Number(c.ret)||0)+(Number(c.shortfall)||0));
+      else P(d,'Cheque Collected — '+c.client+(c.chqNo?' (#'+c.chqNo+')':''),0,(Number(c.ret)||0)+(Number(c.shortfall)||0),chqMk(c));
     }
   });
   all.sort((a,b)=>a.date.localeCompare(b.date)||((b.dr>0)-(a.dr>0)));
@@ -1137,7 +1152,7 @@ function buildAcct(member,sal,adv,chq,fy){
 function advBalMonth(member,sal,adv,chq,mon,yr){
   const all=buildAcct(member,sal,adv,chq,yr).all,k=yr*100+mon;
   let open=0,close=0,given=0,rec=0;
-  all.forEach(r=>{const v=r.dr-r.cr;if(r.mk<k)open+=v;if(r.mk<=k)close+=v;if(r.mk===k){given+=r.dr;rec+=r.cr;}});
+  all.forEach(r=>{const v=r.dr-r.cr;if(r.ob){if(r.mk<=k){open+=v;close+=v;}return;}if(r.mk<k)open+=v;if(r.mk<=k)close+=v;if(r.mk===k){given+=r.dr;rec+=r.cr;}});
   return{open,close,given,rec};
 }
 const balTxt=b=>fRp(Math.abs(b))+(b<0?' Cr':' Dr');
