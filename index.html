@@ -1514,13 +1514,17 @@ function PgDash({staff,adv,sal,chq,aFY,ctx}){
   const pAdv=adv.filter(a=>a.status==='pending').reduce((s,a)=>s+Number(a.amount),0);
   const pChq=chq.filter(c=>c.status==='pending').reduce((s,c)=>s+Number(c.expected||c.ret),0);
   const salPaid=fySal.filter(s=>s.paid).reduce((s,x)=>s+Number(x.net),0);
-  const now=new Date(),tm=sal.filter(s=>s.mon===now.getMonth()+1&&s.yr===now.getFullYear());
+  const now=new Date();
+  // salary is processed AFTER month-end, so 'this month' = current month if processed, else the latest processed month
+  const nowK=now.getFullYear()*100+now.getMonth()+1,salK=s=>s.yr*100+s.mon;
+  const lastK=sal.filter(s=>salK(s)<=nowK).reduce((m,s)=>Math.max(m,salK(s)),0);
+  const tk=sal.some(s=>salK(s)===nowK)?nowK:(lastK||nowK),tm=sal.filter(s=>salK(s)===tk),tmLbl=mName(tk%100,Math.floor(tk/100));
   const tmNet=tm.reduce((s,x)=>s+Number(x.net),0),tmCp=tm.reduce((s,x)=>s+Number(x.cp||0),0);
   const unpaid=sal.filter(s=>!s.paid).reduce((s,x)=>s+Number(x.net),0);
-  const total=pAdv+pChq+unpaid, margin=tmCp-tmNet;
+  const total=pAdv+pChq+unpaid, margin=tm.filter(x=>Number(x.cp)>0).reduce((s,x)=>s+(Number(x.margin)||0),0);
   const AD="'Inter',sans-serif",MO="'Inter'";
   const last3=[];
-  for(let i=2;i>=0;i--){const d=new Date(now.getFullYear(),now.getMonth()-i,1);const m=d.getMonth()+1,y=d.getFullYear();const ms=sal.filter(s=>s.mon===m&&s.yr===y);last3.push({label:d.toLocaleString('en-IN',{month:'short'}),net:ms.reduce((s,x)=>s+Number(x.net),0),cp:ms.reduce((s,x)=>s+Number(x.cp||0),0)});}
+  for(let i=2;i>=0;i--){const d=new Date(Math.floor(tk/100),tk%100-1-i,1);const m=d.getMonth()+1,y=d.getFullYear();const ms=sal.filter(s=>s.mon===m&&s.yr===y);last3.push({label:d.toLocaleString('en-IN',{month:'short'}),net:ms.reduce((s,x)=>s+Number(x.net),0),cp:ms.reduce((s,x)=>s+Number(x.cp||0),0)});}
   const maxVal=Math.max(...last3.map(x=>Math.max(x.net,x.cp)),1);
   return html`<div style=${{padding:'16px 16px 24px',background:T.bg,minHeight:'100%'}}>
     <div style=${{background:`linear-gradient(135deg,${T.acc}22,${T.accAlt}11)`,border:`1px solid ${T.accB}`,borderRadius:18,padding:'18px 20px',marginBottom:14,position:'relative',overflow:'hidden'}}>
@@ -1532,11 +1536,11 @@ function PgDash({staff,adv,sal,chq,aFY,ctx}){
         <div style=${{width:1,background:T.accB}}/>
         <div><div style=${{fontSize:11,color:T.sub,fontFamily:AD}}>FY Salary Paid</div><div style=${{fontSize:18,fontWeight:900,color:T.grn,fontFamily:MO}}>${fR(salPaid)}</div></div>
         <div style=${{width:1,background:T.accB}}/>
-        <div><div style=${{fontSize:11,color:T.sub,fontFamily:AD}}>This Month Margin</div><div style=${{fontSize:18,fontWeight:900,color:margin>=0?T.grn:T.red,fontFamily:MO}}>${margin>=0?'+':''}${fR(margin)}</div></div>
+        <div><div style=${{fontSize:11,color:T.sub,fontFamily:AD}}>Margin · ${tmLbl}</div><div style=${{fontSize:18,fontWeight:900,color:margin>=0?T.grn:T.red,fontFamily:MO}}>${margin>=0?'+':''}${fR(margin)}</div></div>
       </div>
     </div>
     <div style=${{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:12}} class="sf-dash-grid-4">
-      ${[{label:'Client In',val:fR(tmCp),accent:T.blu,icon:'bld',sub:tm.filter(s=>s.cp>0).length+' clients'},{label:'Salary Out',val:fR(tmNet),accent:T.red,icon:'card',sub:tm.length+' processed'},{label:'Advances Due',val:fR(pAdv),accent:T.red,icon:'dlr',sub:adv.filter(a=>a.status==='pending').length+' open'},{label:'Cheques Due',val:fR(pChq),accent:T.yel,icon:'chk',sub:chq.filter(c=>c.status==='pending').length+' pending'}].map((x,i)=>html`<${SC} key=${i} T=${T} label=${x.label} value=${x.val} sub=${x.sub} accent=${x.accent} icon=${x.icon}/>`)}
+      ${[{label:'Client In',val:fR(tmCp),accent:T.blu,icon:'bld',sub:tm.filter(s=>s.cp>0).length+' clients · '+tmLbl},{label:'Salary Out',val:fR(tmNet),accent:T.red,icon:'card',sub:tm.length+' processed · '+tmLbl},{label:'Advances Due',val:fR(pAdv),accent:T.red,icon:'dlr',sub:adv.filter(a=>a.status==='pending').length+' open'},{label:'Cheques Due',val:fR(pChq),accent:T.yel,icon:'chk',sub:chq.filter(c=>c.status==='pending').length+' pending'}].map((x,i)=>html`<${SC} key=${i} T=${T} label=${x.label} value=${x.val} sub=${x.sub} accent=${x.accent} icon=${x.icon}/>`)}
     </div>
     ${total>0&&html`<div style=${{background:`linear-gradient(135deg,${T.red}18,${T.red}08)`,border:`1.5px solid ${T.red}33`,borderRadius:14,padding:'13px 16px',marginBottom:12}}>
       <div style=${{display:'flex',alignItems:'center',gap:8,marginBottom:10}}>
@@ -2325,7 +2329,7 @@ function PgAdv({staff,adv,setAdv,chq,sal,ctx}){
   const staffWithDues=staff.filter(s=>adv.filter(a=>a.staffId===s.id&&a.status==='pending').length+chq.filter(c=>c.staffId===s.id&&c.status==='pending').length>0);
   const totalPendAdv=adv.filter(a=>a.status==='pending').reduce((s,a)=>s+Number(a.amount),0);
   const totalPendChq=chq.filter(c=>c.status==='pending').reduce((s,c)=>s+Number(c.expected||c.ret),0);
-  const totalRec=adv.filter(a=>a.status==='deducted'||a.status==='repaid').reduce((s,a)=>s+Number(a.amount),0);
+  const totalRec=adv.reduce((s,a)=>s+(a.status==='pending'?Math.max(0,(Number(a.origAmount)||0)-Number(a.amount)):Number(a.amount)),0); // includes part-recoveries on still-pending advances
   return html`<div style=${{padding:16}}>
     <div style=${{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:13}}>
       <div><div style=${{fontSize:20,fontWeight:900,color:T.txt}}>Advances</div><div style=${{fontSize:12,color:T.sub}}>Tap staff to expand details</div></div>
