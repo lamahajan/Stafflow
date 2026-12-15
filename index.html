@@ -1255,6 +1255,43 @@ async function genLedgerPDF(member,sal,adv,chq,aFY,msgFn,cfg){
   const pg=doc.internal.getNumberOfPages();for(let i=1;i<=pg;i++){doc.setPage(i);head(i,pg);}
   doc.save('Ledger_'+member.name.replace(/\s+/g,'_')+'_'+fyStr.replace(/\s/g,'_')+'.pdf');msgFn('Ledger PDF downloaded ✓');}catch(e){console.error(e);msgFn('Ledger PDF failed','err');}
 }
+async function genChequeDatePDF(chq,staff,from,to,msgFn,cfg){
+  try{
+    msgFn('Generating date-wise cheque report…');
+    applyReportColorMode(cfg);
+    const{jsPDF}=window.jspdf,doc=new jsPDF('p','mm','a4');
+    const ds=fDmy(today()),lo=from<=to?from:to,hi=from<=to?to:from;
+    const TS={fontSize:8,cellPadding:3,font:'helvetica'},TH2={fillColor:PRP,textColor:[255,255,255],fontStyle:'bold',fontSize:8},TA={fillColor:ALTROW},TF={fillColor:MID,textColor:BLK,fontStyle:'bold'};
+    const per=lo===hi?fDmy(lo):fDmy(lo)+' to '+fDmy(hi);
+    const rows=chq.filter(c=>c.status==='settled'&&(c.settledOn||c.date)>=lo&&(c.settledOn||c.date)<=hi).sort((a,b)=>String(a.settledOn||a.date).localeCompare(String(b.settledOn||b.date)));
+    const amt=rows.reduce((x,c)=>x+Number(c.ret||0),0),sf=rows.reduce((x,c)=>x+Number(c.shortfall||0),0),exp=rows.reduce((x,c)=>x+Number(c.expected||c.ret||0),0);
+    const hdr=['Period: '+per,'Cheques Collected: '+rows.length,'Generated: '+ds,'Collected: '+fRp(amt)];
+    pdfPage(doc,'CHEQUE RETURNS','Collection Report — '+per,hdr,1,1);
+    let y=35;
+    y=summBox(doc,[['Cheques Collected',String(rows.length),PRP],['Expected',fRp(exp),AMB],['Amount Collected',fRp(amt),GRN_],['Shortfall → Advance',fRp(sf),RED_]],y);
+    // day-wise summary
+    const days={};rows.forEach(c=>{const k=c.settledOn||c.date;(days[k]=days[k]||{n:0,a:0,s:0});days[k].n++;days[k].a+=Number(c.ret||0);days[k].s+=Number(c.shortfall||0);});
+    const dk=Object.keys(days).sort();
+    if(dk.length){
+      y=secHead(doc,'Day-wise Summary',y);
+      doc.autoTable({startY:y,head:[['Date','Cheques','Collected (₹)','Shortfall (₹)']],
+        body:dk.map(k=>[fDmy(k),days[k].n,fRp(days[k].a),days[k].s>0?fRp(days[k].s):'Nil']),
+        foot:[['TOTAL',rows.length,fRp(amt),fRp(sf)]],footStyles:{...TF},
+        styles:{...TS},headStyles:{...TH2},alternateRowStyles:{...TA},columnStyles:{1:{halign:'center'},2:{halign:'right'},3:{halign:'right'}}});
+      y=doc.lastAutoTable.finalY+8;
+      if(y>230){doc.addPage();pdfPage(doc,'CHEQUE RETURNS','Collection Report — '+per,[],1,1);y=35;}
+      y=secHead(doc,'Cheque Details ('+rows.length+')',y);
+      doc.autoTable({startY:y,head:[['Sr.','Collected On','Staff Name','Role','Client','Expected (₹)','Collected (₹)','Shortfall']],
+        body:rows.map((c,i)=>{const m=staff.find(x=>x.id===c.staffId);return[i+1,fDmy(c.settledOn||c.date),m?.name||'—',m?.role||'—',c.client,fRp(c.expected||c.ret),fRp(c.ret),c.shortfall>0?fRp(c.shortfall):'Nil'];}),
+        foot:[['','','TOTAL','','',fRp(exp),fRp(amt),fRp(sf)]],footStyles:{...TF},
+        styles:{...TS},headStyles:{...TH2},alternateRowStyles:{...TA},
+        columnStyles:{0:{cellWidth:12,halign:'center',overflow:'visible'},5:{halign:'right'},6:{halign:'right'},7:{halign:'right'}},
+        didParseCell:d=>{if(d.section==='body'&&d.column.index===7&&d.cell.raw!=='Nil'){d.cell.styles.textColor=RED_;d.cell.styles.fontStyle='bold';}}});
+    }else{doc.setFontSize(10);doc.setTextColor(120);doc.text('No cheque collected in this period.',14,y+6);}
+    const pg=doc.internal.getNumberOfPages();for(let i=1;i<=pg;i++){doc.setPage(i);pdfPage(doc,'CHEQUE RETURNS','Collection Report — '+per,hdr,i,pg);}
+    doc.save('StaffFlow_Cheque_Collection_'+lo+(lo===hi?'':'_to_'+hi)+'.pdf');
+    msgFn('Date-wise cheque report downloaded ✓');}catch(e){console.error(e);msgFn('PDF failed','err');}
+}
 async function genChequesPDF(chq,staff,cats,filterCat,msgFn,cfg){
   try{
     msgFn('Generating cheques PDF…');
@@ -2426,6 +2463,12 @@ function PgChq({staff,chq,setChq,sal,adv,setAdv,ctx}){
   const blank={staffId:'',client:'',chqAmt:'',ret:'',date:today(),chqNo:'',note:''};
   const[showF,setShowF]=useState(false),[form,setForm]=useState(blank),[cId,setCId]=useState(null),[actAmt,setActAmt]=useState('');
   const[pdfCat,setPdfCat]=useState('ALL'),[showPdfOpts,setShowPdfOpts]=useState(false);
+  // Collections by date: cheque returns actually received (settled) on the chosen day / range — defaults to today
+  const[dFrom,setDFrom]=useState(today()),[dTo,setDTo]=useState(today());
+  const colDate=c=>c.settledOn||c.date,dLo=dFrom<=dTo?dFrom:dTo,dHi=dFrom<=dTo?dTo:dFrom;
+  const colRows=chq.filter(c=>c.status==='settled'&&colDate(c)>=dLo&&colDate(c)<=dHi);
+  const colAmt=colRows.reduce((x,c)=>x+Number(c.ret||0),0),colSf=colRows.reduce((x,c)=>x+Number(c.shortfall||0),0);
+  const tdRows=chq.filter(c=>c.status==='settled'&&colDate(c)===today()),tdAmt=tdRows.reduce((x,c)=>x+Number(c.ret||0),0);
   const onSC=sid=>{const ls=sal.filter(s=>s.sid===sid).sort((a,b)=>(b.yr*100+b.mon)-(a.yr*100+a.mon))[0];const m=ls?Math.max(0,Number(ls.margin||0)):0;setForm(f=>({...f,staffId:sid,chqAmt:m?String(m):'',ret:m?String(m):'',client:ls?.client||f.client}));};
   const add=()=>{if(!form.staffId||!form.ret||!form.client)return msg('Fill required fields','err');setChq([...chq,{id:uid(),...form,expected:Number(form.chqAmt)||Number(form.ret),shortfall:0,status:'pending'}]);msg('Recorded');setShowF(false);setForm(blank);};
   const openC=id=>{const c=chq.find(x=>x.id===id);if(!c)return;setActAmt(String(c.expected||c.ret));setCId(id);};
@@ -2477,6 +2520,24 @@ function PgChq({staff,chq,setChq,sal,adv,setAdv,ctx}){
     <div style=${{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:sfT>0?10:12}}>
       <${SC} T=${T} label="To Collect" value=${fR(pT)} sub=${pendingChq.length+' pending'} accent=${T.yel}/>
       <${SC} T=${T} label="Settled" value=${settledCount+' records'} sub="in ledger" accent=${T.grn}/>
+    </div>
+    <div style=${{background:T.card,border:`1px solid ${T.grn}33`,borderRadius:13,padding:12,marginBottom:12}}>
+      <div style=${{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
+        <div><div style=${{fontSize:10,fontWeight:800,color:T.grn,letterSpacing:.8}}>AAJ KI COLLECTION · ${fDmy(today())}</div>
+          <div style=${{fontSize:20,fontWeight:900,color:T.grn,fontFamily:"'Inter'",marginTop:2}}>${fR(tdAmt)}</div></div>
+        <div style=${{textAlign:'right'}}><div style=${{fontSize:20,fontWeight:900,color:T.txt}}>${tdRows.length}</div><div style=${{fontSize:11,color:T.sub}}>cheque${tdRows.length===1?'':'s'} collected</div></div>
+      </div>
+      <div style=${{display:'flex',gap:8,alignItems:'flex-end',flexWrap:'wrap',borderTop:`1px solid ${T.bdr}`,paddingTop:9}}>
+        <div style=${{flex:1,minWidth:110}}><${Inp} T=${T} label="From" type="date" value=${dFrom} onChange=${e=>setDFrom(e.target.value||today())}/></div>
+        <div style=${{flex:1,minWidth:110}}><${Inp} T=${T} label="To" type="date" value=${dTo} onChange=${e=>setDTo(e.target.value||today())}/></div>
+        <${Btn} T=${T} sm v="sec" ch="Today" onClick=${()=>{setDFrom(today());setDTo(today());}}/>
+      </div>
+      <div style=${{display:'flex',justifyContent:'space-between',marginTop:10,fontSize:12,color:T.sub}}>
+        <span>${dLo===dHi?fDmy(dLo):fDmy(dLo)+' → '+fDmy(dHi)}: <b style=${{color:T.txt}}>${colRows.length} cheques</b></span>
+        <span>Collected <b style=${{color:T.grn}}>${fR(colAmt)}</b>${colSf>0?html` · Shortfall <b style=${{color:T.red}}>${fR(colSf)}</b>`:''}</span>
+      </div>
+      ${colRows.length>0&&html`<div style=${{marginTop:8,maxHeight:170,overflowY:'auto'}}>${colRows.map(c=>{const m=staff.find(x=>x.id===c.staffId);return html`<div key=${c.id} style=${{display:'flex',justifyContent:'space-between',fontSize:12,padding:'4px 0',borderBottom:`1px solid ${T.bdr}`}}><span style=${{color:T.txt}}>${m?.name||'—'} <span style=${{color:T.sub,fontSize:10}}>${dLo===dHi?'':fDmy(colDate(c))}</span></span><span style=${{fontWeight:800,color:T.grn,fontFamily:"'Inter'"}}>${fR(c.ret)}${c.shortfall>0?html`<span style=${{color:T.red}}> (−${fR(c.shortfall)})</span>`:''}</span></div>`;})}</div>`}
+      <div style=${{marginTop:10}}><${Btn} T=${T} sm full ch=${html`<span style=${{display:'flex',alignItems:'center',justifyContent:'center',gap:5}}><${Ico} n="pdf" s=${14} c="#fff"/>Date-wise Report PDF</span>`} onClick=${()=>genChequeDatePDF(chq,staff,dFrom,dTo,msg,ctx.cfg)}/></div>
     </div>
     ${sfT>0&&html`<div style=${{background:T.red+'14',border:`1px solid ${T.red}22`,borderRadius:11,padding:'8px 12px',marginBottom:12,display:'flex',justifyContent:'space-between',alignItems:'center'}}><div style=${{display:'flex',gap:7,alignItems:'center'}}><${Ico} n="warn" s=${13} c=${T.red}/><span style=${{fontSize:12,color:T.red,fontWeight:700}}>Shortfalls → Advances</span></div><span style=${{fontSize:13,fontWeight:900,color:T.red,fontFamily:"'Inter'"}}>${fR(sfT)}</span></div>`}
     ${pendingChq.map(c=>{
